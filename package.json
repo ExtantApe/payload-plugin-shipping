@@ -1,6 +1,6 @@
 {
   "name": "@extantape/payload-plugin-shipping",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shipping for Payload: addresses, carrier rates, labels, refunds of unused labels and tracking webhooks, with EasyPost as the first carrier provider.",
   "homepage": "https://github.com/ExtantApe/payload-plugin-shipping#readme",
   "bugs": {
