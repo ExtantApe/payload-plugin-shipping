@@ -2,6 +2,8 @@
 
 ## 2026-12-12: second round of carrier reply checks
 
+- 2026-12-12 — Added offline coverage for decimal buy rates and their bounds, HTTPS URL credentials and ports, carrier and service fields, malformed refund tracking codes, and invalid quote rate carriers and IDs.
+
 - Restored assertions for dotted EasyPost codes. Added coverage for malformed codes, reserved plugin codes, and quote replies with invalid shipment IDs.
 - Checked that readable HTTP 409 and 499 replies keep the quote locked and that a readable refusal with a reserved code releases it.
 - Covered missing and invalid refund statuses, valid refund statuses, signed webhooks with wrong field types, normalization of valid numeric timestamps, and startup rejection of non-function `beforeExternalCall` values.

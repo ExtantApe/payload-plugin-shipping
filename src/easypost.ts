@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
 import type { LabelAddress } from './address.js'
-import { carrierCode } from './error-details.js'
+import { carrierCode, isCarrierCode } from './error-details.js'
 import { trackerStatuses } from './types.js'
 import type { CarrierProvider, Label, Mode, Parcel, Quote, Rate, RefundEvent, RefundStatus, TrackerEvent, TrackerStatus, Verification } from './types.js'
 
@@ -41,10 +41,22 @@ const isTrackerStatus = (value: unknown): value is TrackerStatus => knownTracker
 
 const isIdentifier = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value)
 
+const isService = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= 60 && !/\p{Cc}/u.test(value)
+
+const buyRateCents = (rate: unknown): number | undefined => {
+  if (typeof rate !== 'string' && typeof rate !== 'number') return undefined
+  // Check decimal precision before rounding away floating-point multiplication error.
+  if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(String(rate))) return undefined
+  const cents = Math.round(Number(rate) * 100)
+  return Number.isSafeInteger(cents) && cents < 100_000_000 ? cents : undefined
+}
+
 const isHttpsUrl = (value: unknown): value is string => {
   if (typeof value !== 'string') return false
   try {
-    return new URL(value).protocol === 'https:'
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port
   } catch {
     return false
   }
@@ -122,14 +134,13 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
     const { carrier, service, rate, fake } = b.selected_rate ?? fallback
     const labelUrl = b.postage_label?.label_url
     const trackerUrl = b.tracker?.public_url
-    const amount = typeof rate === 'string' && rate.trim() ? Number(rate) : NaN
-    const rateCents = Math.round(amount * 100)
+    const rateCents = buyRateCents(rate)
     if (!isIdentifier(b.id) || !isIdentifier(b.tracking_code) ||
         (labelUrl != null && !isHttpsUrl(labelUrl)) ||
         (trackerUrl != null && !isHttpsUrl(trackerUrl)) ||
-        (carrier !== undefined && (typeof carrier !== 'string' || carrier.length > 60)) ||
-        typeof service !== 'string' || (fake !== undefined && typeof fake !== 'boolean') ||
-        amount < 0 || !Number.isInteger(rateCents))
+        (carrier !== undefined && !isCarrierCode(carrier)) ||
+        !isService(service) || (fake !== undefined && typeof fake !== 'boolean') ||
+        rateCents === undefined)
       throw maybeBought('INCOMPLETE', shipmentId)
     return {
       shipmentId: b.id, tracking: b.tracking_code, carrier, service, rateCents,
@@ -150,7 +161,8 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
       const shipment = await call<{ id?: unknown; rates?: Rate[] }>('POST', '/shipments', { shipment: { from_address: toEasyPost(input.from), to_address: toEasyPost(input.to), parcel: parcelBody(input.parcel), reference: input.reference, options: { label_format: 'PDF' } } })
       if (!isIdentifier(shipment.id))
         throw new CarrierError(0, 'BAD_REPLY', 'EasyPost’s quote reply had an invalid shipment id. Nothing was bought.')
-      const rate = pickRate(shipment.rates ?? [], input.carrier ?? 'any')
+      const rates = Array.isArray(shipment.rates) ? shipment.rates.filter((r) => typeof r?.carrier === 'string' && isIdentifier(r.id)) : []
+      const rate = pickRate(rates, input.carrier ?? 'any')
       if (!rate) throw new CarrierError(0, 'NO_RATE', input.carrier === 'USPS' ? 'EasyPost offered no USPS rate for this parcel.' : 'EasyPost offered no rate for this parcel.')
       return { shipmentId: shipment.id, rate, rateCents: Math.round(Number(rate.rate) * 100), mode: mode!, ...(rate.fake ? { fake: true } : {}) }
     },
@@ -173,7 +185,7 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
         return a.length === b.length && timingSafeEqual(a, b)
       },
       parse: (raw) => {
-        let body: { id?: unknown; created_at?: unknown; description?: string; result?: { object?: string; tracking_code?: unknown; status?: unknown; carrier?: unknown; public_url?: unknown } } | null
+        let body: { id?: unknown; created_at?: unknown; description?: string; result?: { object?: string; tracking_code?: unknown; status?: unknown; carrier?: unknown; service?: unknown; public_url?: unknown } } | null
         try {
           body = JSON.parse(raw)
         } catch {
@@ -181,7 +193,7 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
         }
         if (!body || typeof body.id !== 'string' || !body.id) return null
         const r = body.result
-        if (typeof r?.tracking_code !== 'string' || !r.tracking_code || typeof r.status !== 'string' || !r.status) return null
+        if (!r || !isIdentifier(r.tracking_code)) return null
         let createdAt = body.created_at
         if (typeof createdAt === 'number') {
           const date = new Date(createdAt)
@@ -192,8 +204,9 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
         if (/^refund\./.test(body.description ?? '') && r.object === 'Refund' && isRefundStatus(r.status))
           return { refund: { id: body.id, createdAt, tracking: r.tracking_code.toUpperCase(), status: r.status } satisfies RefundEvent }
         if (/^tracker\./.test(body.description ?? '') && r.object === 'Tracker') {
-          if (!isTrackerStatus(r.status) || !isIdentifier(r.tracking_code)) return null
-          if (r.carrier != null && typeof r.carrier !== 'string') return null
+          if (!isTrackerStatus(r.status)) return null
+          if (r.carrier != null && !isCarrierCode(r.carrier)) return null
+          if (r.service !== undefined && !isService(r.service)) return null
           if (r.public_url != null && !isHttpsUrl(r.public_url)) return null
           return { tracker: { id: body.id, createdAt, tracking: r.tracking_code.toUpperCase(), status: r.status, carrier: r.carrier ?? null, publicUrl: r.public_url ?? null } satisfies TrackerEvent }
         }

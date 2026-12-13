@@ -7,6 +7,7 @@ export type Mode = 'test' | 'production'
 export type Parcel = { weightOz: number; lengthIn?: number | null; widthIn?: number | null; heightIn?: number | null }
 export type Rate = { id: string; carrier: string; service: string; rate: string; fake?: boolean }
 export type Quote = { shipmentId: string; rate: Rate; rateCents: number; mode: Mode; fake?: boolean }
+/** Carrier, label URL and tracker URL may be absent from a bought label. */
 export type Label = { shipmentId: string; tracking: string; carrier?: string; service: string; rateCents: number; labelUrl?: string; trackerUrl?: string | null; mode: Mode; fake?: boolean }
 export type RefundStatus = 'submitted' | 'refunded' | 'rejected' | 'not_applicable'
 export type Verification = { ok: boolean; errors: string[]; corrected: { street1?: string; zip?: string } | null }

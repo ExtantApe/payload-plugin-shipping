@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `Label` type now allows missing `carrier`, `labelUrl` and `trackerUrl`. Hosts reading `label.labelUrl` must handle `undefined`.
+
 - Unclear carrier answers keep the quote locked, including HTTP 409 and 499. The plugin does not follow carrier redirects.
 - The plugin limits carrier codes to four segments, 30 characters per segment, and 60 characters total. It matches reserved codes case-insensitively when adding the `CARRIER_` prefix and omits invalid codes from HTTP error text. It refuses quotes with invalid shipment IDs.
 - A buy reply with an invalid shipment ID or tracking number gives `MAYBE_BOUGHT` with the quote’s shipment ID and keeps the quote locked.

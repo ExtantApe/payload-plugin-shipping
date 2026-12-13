@@ -520,6 +520,12 @@ describe('carrier reply and setup validation', () => {
     expect(rows).toEqual([])
   })
 
+  it.each([{ carrier: {} }, { id: 'rate 1' }, { id: 123 }])('skips an invalid quote rate with %j', async (fields) => {
+    const valid = { ...rate, id: 'rate_2' }
+    const { provider } = recording(() => answer(200, { id: aQuote.shipmentId, rates: [{ ...rate, ...fields }, valid] }))
+    await expect(provider.quote({ from: shop, to: customer, parcel, reference: 'r', carrier: 'USPS' })).resolves.toMatchObject({ rate: valid })
+  })
+
   it.each(['.CODE', 'CODE.', 'A..B', 'a'.repeat(61), 'free text, here'])('rejects malformed carrier code %j', async (code) => {
     const { provider } = recording(() => answer(422, { error: { code } }))
     await expect(provider.verify(customer)).rejects.toMatchObject({ code: 'unknown' })
@@ -552,14 +558,25 @@ describe('carrier reply and setup validation', () => {
       'HTTP label URL': { postage_label: { label_url: 'http://x.example/a' } },
       'malformed label URL': { postage_label: { label_url: '/label' } },
       'object tracker URL': { tracker: { public_url: {} } },
+      'label URL with credentials': { postage_label: { label_url: 'https://name:password@x.example/label' } },
+      'tracker URL with a non-default port': { tracker: { public_url: 'https://x.example:8443/track' } },
       'object carrier': { selected_rate: { ...rate, carrier: {} } },
+      'carrier with spaces': { selected_rate: { ...rate, carrier: 'US Postal' } },
       'long carrier': { selected_rate: { ...rate, carrier: 'A'.repeat(61) } },
       'non-numeric rate': { selected_rate: { ...rate, rate: 'abc' } },
+      'hex rate': { selected_rate: { ...rate, rate: '0x10' } },
+      'exponent rate': { selected_rate: { ...rate, rate: '1e300' } },
+      'rate with whitespace': { selected_rate: { ...rate, rate: '16.00\n' } },
+      'rate with a plus sign': { selected_rate: { ...rate, rate: '+7' } },
+      'numeric sub-cent rate': { selected_rate: { ...rate, rate: 1.005 } },
+      'rate at the upper limit': { selected_rate: { ...rate, rate: '1000000.00' } },
       'negative rate': { selected_rate: { ...rate, rate: '-5' } },
       'negative sub-cent rate': { selected_rate: { ...rate, rate: '-0.001' } },
       'null rate': { selected_rate: { ...rate, rate: null } },
       'infinite rate': { selected_rate: { ...rate, rate: 'Infinity' } },
       'object service': { selected_rate: { ...rate, service: {} } },
+      'long service': { selected_rate: { ...rate, service: 'A'.repeat(61) } },
+      'service with a control character': { selected_rate: { ...rate, service: 'Ground\u0085Advantage' } },
       'non-boolean fake flag': { selected_rate: { ...rate, fake: 'false' } },
     }).map(([field, fields]): [string, { id: string; tracking_code: string } & Record<string, unknown>] => [
       field, { id: 'shp_reply', tracking_code: 'TRACKING_123', ...fields },
@@ -594,6 +611,15 @@ describe('carrier reply and setup validation', () => {
     const label = await buy(payload, aQuote)
     expect(label).toMatchObject({ labelUrl, trackerUrl, carrier: rate.carrier, rateCents: 435 })
     expect(rows[0]).toMatchObject({ status: 'bought', label })
+  })
+
+  it.each([['16.00', 1600], ['7', 700], [0.29, 29], [999999.99, 99999999]])('converts a buy rate of %j to %i cents', async (price, rateCents) => {
+    const labelUrl = 'https://x.example:443/label'
+    const { provider } = recording(() => answer(200, {
+      id: aQuote.shipmentId, tracking_code: 'TRACKING_123', selected_rate: { ...rate, rate: price },
+      postage_label: { label_url: labelUrl },
+    }))
+    await expect(provider.buy(aQuote)).resolves.toMatchObject({ rateCents, labelUrl })
   })
 
   it('buys a label with no carrier in the selected rate', async () => {
@@ -646,6 +672,10 @@ describe('carrier reply and setup validation', () => {
     ['object status', {}, { status: {} }],
     ['unknown tracker status', {}, { status: 'unsupported' }],
     ['numeric tracker carrier', {}, { carrier: 123 }],
+    ['tracker carrier with spaces', {}, { carrier: 'US Postal' }],
+    ['tracker public_url with credentials', {}, { public_url: 'https://name@x.example/track' }],
+    ['tracker public_url with a non-default port', {}, { public_url: 'https://x.example:8443/track' }],
+    ['refund tracking_code with spaces', { description: 'refund.successful' }, { object: 'Refund', status: 'refunded', tracking_code: '9400 abc' }],
     ['object tracker public_url', {}, { public_url: {} }],
     ['empty tracking_code', {}, { tracking_code: '' }],
     ['tracking_code with spaces', {}, { tracking_code: '9400 abc' }],
@@ -660,6 +690,7 @@ describe('carrier reply and setup validation', () => {
     const handled: string[] = []
     const { payload } = site({ provider: fake.provider, handlers: [
       { owner: 'orders', onTracker: async ({ event }) => (handled.push(event.id), 'handled') },
+      { owner: 'refunds', onRefund: async ({ event }) => (handled.push(event.id), 'handled') },
     ] })
     const body = JSON.parse(trackerAt(ago(0)))
     const raw = JSON.stringify({ ...body, ...bodyFields, result: { ...body.result, ...resultFields } })
