@@ -55,7 +55,7 @@ type Purchase = { id: string | number; status?: 'buying' | 'bought' | 'unknown' 
  *
  * - bought: the first label again;
  * - being bought right now, or interrupted before the answer was recorded: `BUY_IN_PROGRESS`;
- * - outcome unknown (a timeout, a dropped connection, a 408, 429 or 5xx): `MAYBE_BOUGHT`, and the quote stays locked;
+ * - outcome unknown (a timeout, a dropped connection, a 3xx, 408, 409, 429, 499 or 5xx): `MAYBE_BOUGHT`, and the quote stays locked;
  * - a clear refusal from the carrier: nothing was bought, so the claim is removed and the quote can be tried again;
  * - the claim can't be stored: `NOT_CLAIMED`, and nothing is sent.
  */

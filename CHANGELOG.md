@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Fixed error handling problems found in a test audit.
+- Unclear carrier answers keep the quote locked, including HTTP 409 and 499. The plugin does not follow carrier redirects.
+- The plugin checks carrier codes, prefixes codes reserved by the plugin, and keeps carrier free text out of errors and logs. It refuses quotes with invalid shipment IDs.
+- The plugin checks refund statuses and webhook field types before returning or dispatching them.
+- When supplied, `beforeExternalCall` must be a function.
 
 ## 0.2.0 (2026-11-29)
 

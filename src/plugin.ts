@@ -93,6 +93,8 @@ export const shippingPlugin =
   (options: ShippingOptions): Plugin =>
   (config: Config): Config => {
     if (!options?.provider || typeof options.provider.quote !== 'function') throw new Error('Shipping: give a `provider`, for example easyPost({ apiKey, webhookSecret }).')
+    if (options.beforeExternalCall !== undefined && typeof options.beforeExternalCall !== 'function')
+      throw new Error('Shipping: beforeExternalCall must be a function.')
     const o: Resolved = {
       provider: options.provider,
       webhookPath: options.webhookPath ?? '/easypost/webhook',

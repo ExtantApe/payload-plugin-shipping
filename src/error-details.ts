@@ -1,3 +1,13 @@
+const pluginCodes = new Set([
+  'BAD_QUOTE', 'BAD_REPLY', 'BUY_IN_PROGRESS', 'HTTP_ERROR', 'MAYBE_BOUGHT', 'MAYBE_REFUNDED',
+  'NETWORK', 'NOT_CLAIMED', 'NO_KEY', 'NO_RATE', 'NO_WEIGHT', 'REFUSED', 'TIMEOUT', 'USPS_ONLY',
+])
+
+export function carrierCode(value: unknown): string {
+  if (typeof value !== 'string' || !/^(?!\.)(?!.*\.\.)(?!.*\.$)[A-Za-z0-9_.-]{1,60}$/.test(value)) return 'unknown'
+  return pluginCodes.has(value) ? 'CARRIER_' + value : value
+}
+
 export const safeCode = (value: unknown): string =>
   typeof value === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(value) ? value : 'unknown'
 

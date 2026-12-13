@@ -1,5 +1,11 @@
 # Test audit
 
+## 2026-12-12: second round of carrier reply checks
+
+- Restored assertions for dotted EasyPost codes. Added coverage for malformed codes, reserved plugin codes, and quote replies with invalid shipment IDs.
+- Checked that readable HTTP 409 and 499 replies keep the quote locked and that a readable refusal with a reserved code releases it.
+- Covered missing and invalid refund statuses, valid refund statuses, signed webhooks with wrong field types, normalization of valid numeric timestamps, and startup rejection of non-function `beforeExternalCall` values.
+
 ## 2026-12-12: periodic audit (14 days)
 
 - Promises: The README and design record promise US street, PO Box and General Delivery addresses, plain problem codes, address keys, USPS limits, and both label addresses from site records. They promise carrier quotes, buys, returns, refunds, verification, parcel rules, tracking links and notices. The site supplies credentials and approves each outside call. Live calls without approval and calls without a key fail closed. The plugin keeps personal details and credentials out of errors and logs. It exposes a signed root webhook with replay limits and retry behavior. The site supplies the handlers and sends the notices. The fake carrier is only under `/testing`.
