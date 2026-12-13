@@ -477,3 +477,24 @@ describe('start-up', () => {
     expect(() => shippingPlugin({ provider: fakeCarrier().provider, webhookPath: 'webhook' })({} as never)).toThrow(/webhookPath/)
   })
 })
+
+describe('purchase record access', () => {
+  it('hides purchase records and refuses outside creates, updates and deletes', async () => {
+    const { p } = await site('purchase-access')
+    const collection = PURCHASES_SLUG as never
+    expect(p.config.collections.find((c) => c.slug === PURCHASES_SLUG)?.admin?.hidden).toBe(true)
+    const q = await quote(p, { from: shop, to: customer, parcel, reference: 'r' })
+    const label = await buy(p, q)
+    const [record] = (await p.find({ collection })).docs as Doc[]
+    expect(record).toMatchObject({ status: 'bought', label })
+    await expect(p.create({
+      collection, overrideAccess: false,
+      data: { quoteKey: 'other', status: 'buying', shipmentId: 'shp_other' } as never,
+    })).rejects.toMatchObject({ status: 403 })
+    await expect(p.update({
+      collection, overrideAccess: false, id: record!.id, data: { status: 'unknown' } as never,
+    })).rejects.toMatchObject({ status: 403 })
+    await expect(p.delete({ collection, overrideAccess: false, id: record!.id })).rejects.toMatchObject({ status: 403 })
+    expect((await p.find({ collection })).docs).toEqual([record])
+  })
+})

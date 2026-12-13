@@ -3,7 +3,7 @@ import { inspect } from 'node:util'
 import type { Config, Payload, PayloadRequest } from 'payload'
 import { describe, expect, it } from 'vitest'
 
-import { buy, buyLabel, buyReturn, easyPost, labelAddress, modeOf, quote, quoteReturn, refund, shippingPlugin, verifyAddress, type ShippingHandler, type ShippingOptions, type StoredAddress } from '../src/index.js'
+import { addressKey, buy, buyLabel, buyReturn, easyPost, labelAddress, mailability, modeOf, quote, quoteReturn, refund, shippingPlugin, verifyAddress, type ShippingHandler, type ShippingOptions, type StoredAddress } from '../src/index.js'
 import { fakeCarrier } from '../src/testing.js'
 
 // The audit after 0.1.0 (docs/test-audit.md, 2026-11-26): the go-ahead, money, secrets and the webhook's refusals.
@@ -262,5 +262,171 @@ describe('one collection of its own', () => {
     for (const rule of ['read', 'create', 'update', 'delete'] as const) expect((purchases.access![rule] as () => boolean)(), rule).toBe(false)
     expect(config.endpoints!.map((e) => [e.path, e.method])).toEqual([['/mine', 'get'], ['/easypost/webhook', 'post']])
     expect(Object.keys(config.custom!).sort()).toEqual(['other', 'shipping'])
+  })
+})
+
+describe('purchase claim failures', () => {
+  it('buys nothing when the claim cannot be checked or a second claim is found', async () => {
+    const fake = fakeCarrier()
+    for (const duplicate of [false, true]) {
+      const { payload, rows } = site({ provider: fake.provider })
+      if (duplicate) rows.push({ id: 'other', quoteKey: 'fake:test:shp_1', status: 'buying' })
+      // Stand in for a database where the unique index isn't ready yet.
+      payload.create = (async ({ data }: Doc) => {
+        const row = { ...data, id: 'mine' }
+        rows.push(row)
+        return row
+      }) as unknown as Payload['create']
+      if (!duplicate) payload.find = async () => { throw new Error('read failed') }
+      await expect(buy(payload, aQuote)).rejects.toMatchObject({ code: duplicate ? 'BUY_IN_PROGRESS' : 'NOT_CLAIMED' })
+      expect(rows.map((row) => row.id)).toEqual(duplicate ? ['other'] : [])
+    }
+    expect(fake.calls).toEqual([])
+  })
+
+  it('keeps the claim locked if recording the outcome fails', async () => {
+    for (const drop of [false, true]) {
+      const fake = fakeCarrier({ drop: (path) => drop && path.endsWith('/buy') })
+      const { payload, rows, logged } = site({ provider: fake.provider })
+      const q = await quote(payload, { from: shop, to: customer, parcel, reference: 'r' })
+      payload.update = async () => { throw new Error('write failed for A Made-Up Person, 1 Example St') }
+      if (drop) await expect(buy(payload, q)).rejects.toMatchObject({ code: 'MAYBE_BOUGHT', shipmentId: q.shipmentId })
+      else expect((await buy(payload, q)).shipmentId).toBe(q.shipmentId)
+      expect(rows.map((row) => row.status)).toEqual(['buying'])
+      await expect(buy(payload, q)).rejects.toMatchObject({ code: 'BUY_IN_PROGRESS', shipmentId: q.shipmentId })
+      expect(fake.calls.filter((call) => call.path.endsWith('/buy'))).toHaveLength(1)
+      expect(logged).toHaveLength(1)
+      expect(inspect(logged)).not.toMatch(/Made-Up Person|Example St/)
+    }
+  })
+
+  it('keeps the claim locked if clearing a refused purchase fails', async () => {
+    const fake = fakeCarrier({ fail: (path) => path.endsWith('/buy') ? { status: 422, code: 'SHIPMENT.RATE.INVALID' } : null })
+    const { payload } = site({ provider: fake.provider })
+    const q = await quote(payload, { from: shop, to: customer, parcel, reference: 'r' })
+    payload.delete = async () => { throw new Error('delete failed') }
+    await expect(buy(payload, q)).rejects.toMatchObject({ code: 'SHIPMENT.RATE.INVALID' })
+    await expect(buy(payload, q)).rejects.toMatchObject({ code: 'BUY_IN_PROGRESS' })
+    expect(fake.calls.filter((call) => call.path.endsWith('/buy'))).toHaveLength(1)
+  })
+
+  it('refuses a quote with no rate before storing a claim or buying', async () => {
+    const fake = fakeCarrier()
+    const { payload, rows } = site({ provider: fake.provider })
+    await expect(buy(payload, { ...aQuote, rate: { ...rate, id: '' } })).rejects.toMatchObject({ code: 'BAD_QUOTE' })
+    expect([rows, fake.calls]).toEqual([[], []])
+  })
+})
+
+describe('carrier refusals', () => {
+  it('refuses every plugin call in production without the site’s go-ahead', async () => {
+    const fake = fakeCarrier({ mode: 'production' })
+    const { payload, rows } = site({ provider: fake.provider })
+    for (const [name, call] of outsideCalls(payload)) await expect(call(), name).rejects.toMatchObject({ code: 'REFUSED' })
+    expect([rows, fake.calls]).toEqual([[], []])
+  })
+
+  it('forces USPS when the sender uses a PO Box or General Delivery', async () => {
+    const fake = fakeCarrier({ offer: (r) => r.service !== 'GroundAdvantage' })
+    const { payload } = site({ provider: fake.provider })
+    const generalDelivery = labelAddress({ ...hub, kind: 'general-delivery', postalCode: '85701-9999' })
+    for (const from of [labelAddress(hub), generalDelivery]) {
+      const input = { from, to: customer, parcel, reference: 'r', carrier: 'any' as const }
+      expect((await quote(payload, input)).rate.carrier).toBe('USPS')
+      expect((await buyLabel(payload, input)).carrier).toBe('USPS')
+    }
+  })
+})
+
+describe('return quotes and parcel refusals', () => {
+  it('quotes USPS from the customer to the hub and refuses an unusable hub before sending', async () => {
+    const fake = fakeCarrier({ offer: (r) => r.service !== 'GroundAdvantage' })
+    const { payload } = site({ provider: fake.provider })
+    const streetHub: StoredAddress = { ...hub, kind: 'street', line1: shop.street1 }
+    const input = { customer, hub: { address: streetHub }, parcel, reference: 'r' }
+    expect((await quoteReturn(payload, input)).rate.carrier).toBe('USPS')
+    for (const badHub of [{ address: hub, placeholder: true }, { address: { ...hub, poBox: '' } }]) {
+      await expect(quoteReturn(payload, { ...input, hub: badHub })).rejects.toThrow(/go on a label/)
+      await expect(buyReturn(payload, { ...input, hub: badHub })).rejects.toThrow(/go on a label/)
+    }
+    await expect(buyReturn(payload, { ...input, carrier: 'UPS' })).rejects.toMatchObject({ code: 'USPS_ONLY' })
+    expect(fake.calls.map((call) => call.path)).toEqual(['/shipments'])
+    expect(fake.calls[0]!.body.shipment).toMatchObject({
+      from_address: { street1: customer.street1 },
+      to_address: { street1: shop.street1 },
+    })
+  })
+
+  it('refuses a parcel without positive weight before sending anything', async () => {
+    const fake = fakeCarrier()
+    const { payload, rows } = site({ provider: fake.provider })
+    await expect(buyLabel(payload, { from: shop, to: customer, parcel: { weightOz: 0 }, reference: 'r' })).rejects.toMatchObject({ code: 'NO_WEIGHT' })
+    expect([rows, fake.calls]).toEqual([[], []])
+  })
+
+  it('marks a parcel over 70 pounds as too heavy to mail', () => {
+    expect(mailability({ ...parcel, weightOz: 70 * 16 }).mailable).toBe(true)
+    expect(mailability({ ...parcel, weightOz: 70 * 16 + 1 })).toEqual({
+      mailable: false,
+      notes: ['over 70 lb: too heavy to mail'],
+    })
+  })
+
+  it('changes the address key when the delivery address changes', () => {
+    const key = addressKey(customer)
+    expect(key).toMatch(/^[0-9a-f]{16}$/)
+    expect(addressKey({ ...customer, street1: '  1  EXAMPLE ST ', phone: '555-0100' })).toBe(key)
+    expect(addressKey({ ...customer, street1: '3 Example St' })).not.toBe(key)
+  })
+})
+
+describe('webhook dispatch', () => {
+  it('verifies before parsing and ignores signed invalid JSON', async () => {
+    const fake = fakeCarrier()
+    const parsed: string[] = []
+    const handled: string[] = []
+    const hook = fake.provider.webhook!
+    const provider = { ...fake.provider, webhook: { ...hook, parse: (raw: string) => (parsed.push(raw), hook.parse(raw)) } }
+    const { payload } = site({ provider, handlers: [{ owner: 'orders', onTracker: async ({ event }) => (handled.push(event.id), 'handled') }] })
+    expect(await post(payload, trackerAt(ago(0)))).toEqual([401, { error: 'Unauthorized' }])
+    expect(parsed).toEqual([])
+    const malformed = '{'
+    expect(await post(payload, malformed, { 'x-hmac-signature': fake.sign(malformed) })).toEqual([200, { result: 'ignored' }])
+    expect(parsed).toEqual([malformed])
+    expect(handled).toEqual([])
+  })
+
+  it('marks webhook replies as no-store', async () => {
+    const fake = fakeCarrier()
+    const { payload } = site({ provider: fake.provider })
+    const endpoint = (payload.config.endpoints as Doc[]).at(-1)!
+    const raw = trackerAt(ago(0))
+    const res: Response = await endpoint.handler({
+      payload, text: async () => raw, headers: new Headers({ 'x-hmac-signature': fake.sign(raw) }),
+    } as unknown as PayloadRequest)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+  })
+
+  it('reads registered handlers at dispatch and stops at the first claim or failure', async () => {
+    const fake = fakeCarrier()
+    const called: string[] = []
+    let result: unknown = 'unknown'
+    const { payload, config } = site({ provider: fake.provider, handlers: [
+      { owner: 'option', onTracker: async () => (called.push('option'), result as never) },
+    ] })
+    config.custom!.shippingHandlers = [
+      { owner: 'first', onTracker: async () => (called.push('first'), 'unknown') },
+      { owner: 'second', onTracker: async () => (called.push('second'), 'handled') },
+      { owner: 'last', onTracker: async () => (called.push('last'), 'handled') },
+    ]
+    const raw = trackerAt(ago(0))
+    const send = () => post(payload, raw, { 'x-hmac-signature': fake.sign(raw) })
+    expect(await send()).toEqual([200, { result: 'handled' }])
+    expect(called).toEqual(['option', 'first', 'second'])
+    called.length = 0
+    result = true
+    expect(await send()).toEqual([500, { error: 'Handler failed' }])
+    expect(called).toEqual(['option'])
   })
 })
