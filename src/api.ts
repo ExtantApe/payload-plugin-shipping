@@ -2,6 +2,7 @@ import type { CollectionSlug, Payload } from 'payload'
 
 import { labelAddress, type LabelAddress, type StoredAddress } from './address.js'
 import { CarrierError, maybeBought, reconcileSteps } from './easypost.js'
+import { errorKind } from './error-details.js'
 import { PURCHASES_SLUG } from './plugin.js'
 import type { ExternalAction, Label, Parcel, Quote, RefundStatus, Req, Resolved, Verification } from './types.js'
 
@@ -54,7 +55,7 @@ type Purchase = { id: string | number; status?: 'buying' | 'bought' | 'unknown' 
  *
  * - bought: the first label again;
  * - being bought right now, or interrupted before the answer was recorded: `BUY_IN_PROGRESS`;
- * - outcome unknown (a timeout, a dropped connection, a 408, 429 or 5xx): `MAYBE_BOUGHT`, and the quote stays locked;
+ * - outcome unknown (a timeout, a dropped connection, a 3xx, 408, 409, 429, 499 or 5xx): `MAYBE_BOUGHT`, and the quote stays locked;
  * - a clear refusal from the carrier: nothing was bought, so the claim is removed and the quote can be tried again;
  * - the claim can't be stored: `NOT_CLAIMED`, and nothing is sent.
  */
@@ -89,7 +90,7 @@ async function buyOnce(payload: Payload, q: Quote): Promise<Label> {
   const record = (data: Record<string, unknown>) =>
     payload.update({ collection: PURCHASES, id: claim.id, data: data as never, depth: 0, disableTransaction: true }).catch((error: unknown) => {
       // The claim stays as it was, which still locks the quote.
-      payload.logger.error({ err: { name: (error as Error)?.name }, msg: 'shipping: a purchase’s outcome couldn’t be recorded; its quote stays locked' })
+      payload.logger.error({ err: { name: errorKind(error) }, msg: 'shipping: a purchase’s outcome couldn’t be recorded; its quote stays locked' })
     })
   let label: Label
   try {
