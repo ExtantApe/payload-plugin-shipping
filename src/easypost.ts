@@ -161,10 +161,10 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
       const shipment = await call<{ id?: unknown; rates?: Rate[] }>('POST', '/shipments', { shipment: { from_address: toEasyPost(input.from), to_address: toEasyPost(input.to), parcel: parcelBody(input.parcel), reference: input.reference, options: { label_format: 'PDF' } } })
       if (!isIdentifier(shipment.id))
         throw new CarrierError(0, 'BAD_REPLY', 'EasyPost’s quote reply had an invalid shipment id. Nothing was bought.')
-      const rates = Array.isArray(shipment.rates) ? shipment.rates.filter((r) => typeof r?.carrier === 'string' && isIdentifier(r.id)) : []
+      const rates = Array.isArray(shipment.rates) ? shipment.rates.filter((r) => typeof r?.carrier === 'string' && isIdentifier(r.id) && buyRateCents(r.rate) !== undefined) : []
       const rate = pickRate(rates, input.carrier ?? 'any')
       if (!rate) throw new CarrierError(0, 'NO_RATE', input.carrier === 'USPS' ? 'EasyPost offered no USPS rate for this parcel.' : 'EasyPost offered no rate for this parcel.')
-      return { shipmentId: shipment.id, rate, rateCents: Math.round(Number(rate.rate) * 100), mode: mode!, ...(rate.fake ? { fake: true } : {}) }
+      return { shipmentId: shipment.id, rate, rateCents: buyRateCents(rate.rate)!, mode: mode!, ...(rate.fake ? { fake: true } : {}) }
     },
     buy: async (quote) => asLabel(await call('POST', `/shipments/${encodeURIComponent(quote.shipmentId)}/buy`, { rate: { id: quote.rate.id } }, { shipmentId: quote.shipmentId, key: idempotencyKey(quote) }), quote.rate, quote.shipmentId),
     refund: async (shipmentId): Promise<RefundStatus> => {
