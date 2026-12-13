@@ -5,6 +5,7 @@
 - Restored assertions for dotted EasyPost codes. Added coverage for malformed codes, reserved plugin codes, and quote replies with invalid shipment IDs.
 - Checked that readable HTTP 409 and 499 replies keep the quote locked and that a readable refusal with a reserved code releases it.
 - Covered missing and invalid refund statuses, valid refund statuses, signed webhooks with wrong field types, normalization of valid numeric timestamps, and startup rejection of non-function `beforeExternalCall` values.
+- Added `keeps the quote locked after a 200 buy reply with an invalid %s`, `omits out-of-bounds carrier code %j from HTTP errors`, `preserves EasyPost code %s in HTTP errors`, `prefixes lowercase reserved carrier code %s`, and `dispatches a signed tracker with both optional fields omitted`. Extended `ignores a signed webhook with %s` for an unknown tracker status and invalid optional fields, and `refuses an invalid shipment id at quote time (%j)` to check that the error carries no shipment ID.
 
 ## 2026-12-12: periodic audit (14 days)
 

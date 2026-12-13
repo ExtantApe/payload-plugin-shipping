@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Unclear carrier answers keep the quote locked, including HTTP 409 and 499. The plugin does not follow carrier redirects.
-- The plugin checks carrier codes, prefixes codes reserved by the plugin, and keeps carrier free text out of errors and logs. It refuses quotes with invalid shipment IDs.
-- The plugin checks refund statuses and webhook field types before returning or dispatching them.
+- The plugin limits carrier codes to four segments, 30 characters per segment, and 60 characters total. It matches reserved codes case-insensitively when adding the `CARRIER_` prefix and omits invalid codes from HTTP error text. It refuses quotes with invalid shipment IDs.
+- A buy reply with an invalid shipment ID or tracking number gives `MAYBE_BOUGHT` with the quote’s shipment ID and keeps the quote locked.
+- The plugin checks refund statuses and webhook field types before returning or dispatching them. It ignores signed tracker events with an unknown status or a non-string carrier or public URL. Both tracker fields may be omitted.
 - When supplied, `beforeExternalCall` must be a function.
 
 ## 0.2.0 (2026-11-29)

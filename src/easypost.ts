@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
 import type { LabelAddress } from './address.js'
 import { carrierCode } from './error-details.js'
+import { trackerStatuses } from './types.js'
 import type { CarrierProvider, Label, Mode, Parcel, Quote, Rate, RefundEvent, RefundStatus, TrackerEvent, TrackerStatus, Verification } from './types.js'
 
 const API = 'https://api.easypost.com/v2'
@@ -34,6 +35,11 @@ const maybeRefunded = (why: string, shipmentId: string) =>
 
 const refundStatuses: ReadonlySet<unknown> = new Set<RefundStatus>(['submitted', 'refunded', 'rejected', 'not_applicable'])
 const isRefundStatus = (value: unknown): value is RefundStatus => refundStatuses.has(value)
+
+const knownTrackerStatuses: ReadonlySet<unknown> = new Set(trackerStatuses)
+const isTrackerStatus = (value: unknown): value is TrackerStatus => knownTrackerStatuses.has(value)
+
+const isShipmentIdentifier = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value)
 
 /** The same quote always gives the same key, and a different shipment or rate gives a different one. */
 export const idempotencyKey = (quote: Pick<Quote, 'shipmentId'> & { rate: Pick<Rate, 'id'> }) => createHash('sha256').update(`buy\n${quote.shipmentId}\n${quote.rate.id}`, 'utf8').digest('hex')
@@ -90,14 +96,13 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
       throw unknown(`HTTP_${res.status}`, write)
     if (!res.ok) {
       const code = carrierCode(json?.error?.code)
-      throw new CarrierError(res.status, code, `EasyPost refused (HTTP ${res.status}, ${code}).`)
+      throw new CarrierError(res.status, code ?? 'unknown', `EasyPost refused (HTTP ${res.status}${code ? `, ${code}` : ''}).`)
     }
     if (!readable) throw new CarrierError(res.status, 'BAD_REPLY', 'EasyPost’s reply couldn’t be read. Nothing was bought; try again.')
     return json
   }
-  const asLabel = (b: { id?: string; tracking_code?: string; postage_label?: { label_url?: string }; tracker?: { public_url?: string }; selected_rate?: Rate }, fallback: Rate, shipmentId: string): Label => {
-    // A label with no shipment id or tracking number can't be refunded or followed: treat the purchase as unknown.
-    if (!b.id || !b.tracking_code) throw maybeBought('INCOMPLETE', shipmentId)
+  const asLabel = (b: { id?: unknown; tracking_code?: unknown; postage_label?: { label_url?: string }; tracker?: { public_url?: string }; selected_rate?: Rate }, fallback: Rate, shipmentId: string): Label => {
+    if (!isShipmentIdentifier(b.id) || !isShipmentIdentifier(b.tracking_code)) throw maybeBought('INCOMPLETE', shipmentId)
     const chosen = b.selected_rate ?? fallback
     return { shipmentId: b.id, tracking: b.tracking_code, carrier: chosen.carrier, service: chosen.service, rateCents: Math.round(Number(chosen.rate) * 100), labelUrl: b.postage_label?.label_url ?? '', trackerUrl: b.tracker?.public_url ?? null, mode: mode!, ...(chosen.fake ? { fake: true } : {}) }
   }
@@ -107,12 +112,12 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
     verify: async (a): Promise<Verification> => {
       const r = await call<{ street1?: string; zip?: string; verifications?: { delivery?: { success?: boolean; errors?: { code?: string; message?: string }[] } } }>('POST', '/addresses', { address: { ...toEasyPost(a), verify: true } })
       const v = r.verifications?.delivery
-      return { ok: Boolean(v?.success), errors: (v?.errors ?? []).map((e) => carrierCode(e.code)), corrected: v?.success && (r.street1 !== a.street1 || r.zip !== a.zip) ? { street1: r.street1, zip: r.zip } : null }
+      return { ok: Boolean(v?.success), errors: (v?.errors ?? []).map((e) => carrierCode(e.code) ?? 'unknown'), corrected: v?.success && (r.street1 !== a.street1 || r.zip !== a.zip) ? { street1: r.street1, zip: r.zip } : null }
     },
     quote: async (input): Promise<Quote> => {
       if (!(input.parcel.weightOz > 0)) throw new CarrierError(0, 'NO_WEIGHT', 'The parcel needs a weight.')
       const shipment = await call<{ id?: unknown; rates?: Rate[] }>('POST', '/shipments', { shipment: { from_address: toEasyPost(input.from), to_address: toEasyPost(input.to), parcel: parcelBody(input.parcel), reference: input.reference, options: { label_format: 'PDF' } } })
-      if (typeof shipment.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(shipment.id))
+      if (!isShipmentIdentifier(shipment.id))
         throw new CarrierError(0, 'BAD_REPLY', 'EasyPost’s quote reply had an invalid shipment id. Nothing was bought.')
       const rate = pickRate(shipment.rates ?? [], input.carrier ?? 'any')
       if (!rate) throw new CarrierError(0, 'NO_RATE', input.carrier === 'USPS' ? 'EasyPost offered no USPS rate for this parcel.' : 'EasyPost offered no rate for this parcel.')
@@ -137,7 +142,7 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
         return a.length === b.length && timingSafeEqual(a, b)
       },
       parse: (raw) => {
-        let body: { id?: unknown; created_at?: unknown; description?: string; result?: { object?: string; tracking_code?: unknown; status?: unknown; carrier?: string; public_url?: string } } | null
+        let body: { id?: unknown; created_at?: unknown; description?: string; result?: { object?: string; tracking_code?: unknown; status?: unknown; carrier?: unknown; public_url?: unknown } } | null
         try {
           body = JSON.parse(raw)
         } catch {
@@ -155,8 +160,12 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
         if (typeof createdAt !== 'string' || !createdAt) return null
         if (/^refund\./.test(body.description ?? '') && r.object === 'Refund' && isRefundStatus(r.status))
           return { refund: { id: body.id, createdAt, tracking: r.tracking_code.toUpperCase(), status: r.status } satisfies RefundEvent }
-        if (/^tracker\./.test(body.description ?? '') && r.object === 'Tracker')
-          return { tracker: { id: body.id, createdAt, tracking: r.tracking_code.toUpperCase(), status: r.status as TrackerStatus, carrier: r.carrier ?? null, publicUrl: r.public_url ?? null } satisfies TrackerEvent }
+        if (/^tracker\./.test(body.description ?? '') && r.object === 'Tracker') {
+          if (!isTrackerStatus(r.status)) return null
+          if (r.carrier !== undefined && typeof r.carrier !== 'string') return null
+          if (r.public_url !== undefined && typeof r.public_url !== 'string') return null
+          return { tracker: { id: body.id, createdAt, tracking: r.tracking_code.toUpperCase(), status: r.status, carrier: r.carrier ?? null, publicUrl: r.public_url ?? null } satisfies TrackerEvent }
+        }
         return null
       },
     },

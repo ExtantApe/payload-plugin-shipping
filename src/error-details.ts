@@ -3,9 +3,9 @@ const pluginCodes = new Set([
   'NETWORK', 'NOT_CLAIMED', 'NO_KEY', 'NO_RATE', 'NO_WEIGHT', 'REFUSED', 'TIMEOUT', 'USPS_ONLY',
 ])
 
-export function carrierCode(value: unknown): string {
-  if (typeof value !== 'string' || !/^(?!\.)(?!.*\.\.)(?!.*\.$)[A-Za-z0-9_.-]{1,60}$/.test(value)) return 'unknown'
-  return pluginCodes.has(value) ? 'CARRIER_' + value : value
+export function carrierCode(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 60 || !/^[A-Za-z0-9_-]{1,30}(\.[A-Za-z0-9_-]{1,30}){0,3}$/.test(value)) return undefined
+  return pluginCodes.has(value.toUpperCase()) ? 'CARRIER_' + value : value
 }
 
 export const safeCode = (value: unknown): string =>

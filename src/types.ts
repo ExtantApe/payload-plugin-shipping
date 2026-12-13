@@ -11,7 +11,8 @@ export type Label = { shipmentId: string; tracking: string; carrier: string; ser
 export type RefundStatus = 'submitted' | 'refunded' | 'rejected' | 'not_applicable'
 export type Verification = { ok: boolean; errors: string[]; corrected: { street1?: string; zip?: string } | null }
 
-export type TrackerStatus = 'unknown' | 'pre_transit' | 'in_transit' | 'out_for_delivery' | 'delivered' | 'available_for_pickup' | 'return_to_sender' | 'failure' | 'cancelled' | 'error'
+export const trackerStatuses = ['unknown', 'pre_transit', 'in_transit', 'out_for_delivery', 'delivered', 'available_for_pickup', 'return_to_sender', 'failure', 'cancelled', 'error'] as const
+export type TrackerStatus = (typeof trackerStatuses)[number]
 export type TrackerEvent = { id: string; createdAt: string; tracking: string; status: TrackerStatus; carrier: string | null; publicUrl: string | null }
 export type RefundEvent = { id: string; createdAt: string; tracking: string; status: RefundStatus }
 

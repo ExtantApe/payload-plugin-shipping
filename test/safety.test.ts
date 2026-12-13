@@ -166,7 +166,7 @@ describe('secrets', () => {
     const message = 'Address refused for A Made-Up Person'
     const { provider } = recording(() => answer(422, { error: { code, message } }))
     await expect(provider.verify(customer)).rejects.toMatchObject({
-      status: 422, code: 'unknown', message: 'EasyPost refused (HTTP 422, unknown).',
+      status: 422, code: 'unknown', message: 'EasyPost refused (HTTP 422).',
     })
     const { payload, logged } = site({ provider: fake.provider, handlers: [
       { owner: 'orders', onTracker: async () => { await provider.verify(customer); return 'handled' } },
@@ -513,6 +513,7 @@ describe('carrier reply and setup validation', () => {
     const { payload, rows } = site({ provider })
     await expect(buyLabel(payload, { from: shop, to: customer, parcel, reference: 'r' })).rejects.toMatchObject({
       code: 'BAD_REPLY',
+      shipmentId: undefined,
       message: 'EasyPost’s quote reply had an invalid shipment id. Nothing was bought.',
     })
     expect(sent).toHaveLength(1)
@@ -522,6 +523,48 @@ describe('carrier reply and setup validation', () => {
   it.each(['.CODE', 'CODE.', 'A..B', 'a'.repeat(61), 'free text, here'])('rejects malformed carrier code %j', async (code) => {
     const { provider } = recording(() => answer(422, { error: { code } }))
     await expect(provider.verify(customer)).rejects.toMatchObject({ code: 'unknown' })
+  })
+
+  it.each(['A.Made-Up.Person.1.Example.St', 'A'.repeat(31) + '.B'])('omits out-of-bounds carrier code %j from HTTP errors', async (code) => {
+    const { provider } = recording(() => answer(422, { error: { code } }))
+    await expect(provider.verify(customer)).rejects.toMatchObject({
+      code: 'unknown', message: 'EasyPost refused (HTTP 422).',
+    })
+  })
+
+  it.each(['SHIPMENT.POSTAGE.FAILURE', 'E.ADDRESS.NOT_FOUND'])('preserves EasyPost code %s in HTTP errors', async (code) => {
+    const { provider } = recording(() => answer(422, { error: { code } }))
+    await expect(provider.verify(customer)).rejects.toMatchObject({
+      code, message: `EasyPost refused (HTTP 422, ${code}).`,
+    })
+  })
+
+  it.each(['buy_in_progress', 'maybe_bought'])('prefixes lowercase reserved carrier code %s', async (code) => {
+    const { provider } = recording(() => answer(422, { error: { code } }))
+    await expect(provider.buy(aQuote)).rejects.toMatchObject({ code: 'CARRIER_' + code })
+  })
+
+  it.each([
+    ['shipment id', { id: 'reply id, invalid', tracking_code: 'TRACKING_123' }],
+    ['tracking code', { id: 'shp_reply', tracking_code: 'invalid tracking' }],
+  ])('keeps the quote locked after a 200 buy reply with an invalid %s', async (_field, body) => {
+    const { provider, sent } = recording(() => answer(200, body))
+    const { payload, rows } = site({ provider })
+    const purchase = buy(payload, aQuote)
+    await expect(purchase).rejects.toMatchObject({
+      code: 'MAYBE_BOUGHT', shipmentId: aQuote.shipmentId,
+      message: expect.stringContaining(aQuote.shipmentId),
+    })
+    await expect(purchase).rejects.not.toThrow(body.id)
+    await expect(purchase).rejects.not.toThrow(body.tracking_code)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ status: 'unknown', shipmentId: aQuote.shipmentId })
+    expect(rows[0]!.label).toBeFalsy()
+    const retry = buy(payload, aQuote)
+    await expect(retry).rejects.toMatchObject({ code: 'MAYBE_BOUGHT', shipmentId: aQuote.shipmentId })
+    await expect(retry).rejects.not.toThrow(body.id)
+    await expect(retry).rejects.not.toThrow(body.tracking_code)
+    expect(sent).toHaveLength(1)
   })
 
   it('treats a carrier using a plugin code as an ordinary refusal and frees the quote', async () => {
@@ -565,6 +608,11 @@ describe('carrier reply and setup validation', () => {
     ['numeric tracking_code', {}, { tracking_code: 123 }],
     ['object id', { id: {} }, {}],
     ['object status', {}, { status: {} }],
+    ['unknown tracker status', {}, { status: 'unsupported' }],
+    ['numeric tracker carrier', {}, { carrier: 123 }],
+    ['object tracker public_url', {}, { public_url: {} }],
+    ['null tracker carrier', {}, { carrier: null }],
+    ['null tracker public_url', {}, { public_url: null }],
     ['out-of-range numeric created_at', { created_at: 1e20 }, {}],
   ])('ignores a signed webhook with %s', async (_name, bodyFields, resultFields) => {
     const fake = fakeCarrier()
@@ -576,6 +624,19 @@ describe('carrier reply and setup validation', () => {
     const raw = JSON.stringify({ ...body, ...bodyFields, result: { ...body.result, ...resultFields } })
     expect(await post(payload, raw, { 'x-hmac-signature': fake.sign(raw) })).toEqual([200, { result: 'ignored' }])
     expect(handled).toEqual([])
+  })
+
+  it('dispatches a signed tracker with both optional fields omitted', async () => {
+    const fake = fakeCarrier()
+    const handled: unknown[] = []
+    const { payload } = site({ provider: fake.provider, handlers: [
+      { owner: 'orders', onTracker: async ({ event }) => (handled.push(event), 'handled') },
+    ] })
+    const body = JSON.parse(trackerAt(ago(0)))
+    delete body.result.carrier
+    const raw = JSON.stringify(body)
+    expect(await post(payload, raw, { 'x-hmac-signature': fake.sign(raw) })).toEqual([200, { result: 'handled' }])
+    expect(handled).toEqual([expect.objectContaining({ carrier: null, publicUrl: null })])
   })
 
   it('passes a valid numeric webhook timestamp to handlers as an ISO string', async () => {
