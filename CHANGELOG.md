@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-12)
+
+**Security release: yes. Host action: check `beforeExternalCall`.** Setup now refuses a `beforeExternalCall` that is not a function, and carrier codes, prices and URLs in carrier replies are checked more strictly.
 
 - The `Label` type now allows missing `carrier`, `labelUrl` and `trackerUrl`. Hosts reading `label.labelUrl` must handle `undefined`.
 
