@@ -7,6 +7,8 @@
 - A buy reply with an invalid shipment ID or tracking number gives `MAYBE_BOUGHT` with the quote’s shipment ID and keeps the quote locked.
 - The plugin checks refund statuses and webhook field types before returning or dispatching them. It ignores signed tracker events with an unknown status or a non-string carrier or public URL. Both tracker fields may be omitted.
 - When supplied, `beforeExternalCall` must be a function.
+- Invalid EasyPost buy reply URLs, carrier, service, rate or fake flag give `MAYBE_BOUGHT` with the quote's shipment ID, keep the quote locked and leave it without a stored label. Label and tracker URLs must use HTTPS when supplied. Missing or null URLs become undefined.
+- Signed tracker events accept null carrier and public URL fields as absent. A malformed tracking code or a supplied public URL that fails HTTPS validation returns 200 `ignored` without calling a handler.
 
 ## 0.2.0 (2026-11-29)
 

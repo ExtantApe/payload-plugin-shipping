@@ -544,9 +544,26 @@ describe('carrier reply and setup validation', () => {
     await expect(provider.buy(aQuote)).rejects.toMatchObject({ code: 'CARRIER_' + code })
   })
 
-  it.each([
+  it.each<[string, { id: string; tracking_code: string } & Record<string, unknown>]>([
     ['shipment id', { id: 'reply id, invalid', tracking_code: 'TRACKING_123' }],
     ['tracking code', { id: 'shp_reply', tracking_code: 'invalid tracking' }],
+    ...Object.entries({
+      'JavaScript label URL': { postage_label: { label_url: 'javascript:alert(1)' } },
+      'HTTP label URL': { postage_label: { label_url: 'http://x.example/a' } },
+      'malformed label URL': { postage_label: { label_url: '/label' } },
+      'object tracker URL': { tracker: { public_url: {} } },
+      'object carrier': { selected_rate: { ...rate, carrier: {} } },
+      'long carrier': { selected_rate: { ...rate, carrier: 'A'.repeat(61) } },
+      'non-numeric rate': { selected_rate: { ...rate, rate: 'abc' } },
+      'negative rate': { selected_rate: { ...rate, rate: '-5' } },
+      'negative sub-cent rate': { selected_rate: { ...rate, rate: '-0.001' } },
+      'null rate': { selected_rate: { ...rate, rate: null } },
+      'infinite rate': { selected_rate: { ...rate, rate: 'Infinity' } },
+      'object service': { selected_rate: { ...rate, service: {} } },
+      'non-boolean fake flag': { selected_rate: { ...rate, fake: 'false' } },
+    }).map(([field, fields]): [string, { id: string; tracking_code: string } & Record<string, unknown>] => [
+      field, { id: 'shp_reply', tracking_code: 'TRACKING_123', ...fields },
+    ]),
   ])('keeps the quote locked after a 200 buy reply with an invalid %s', async (_field, body) => {
     const { provider, sent } = recording(() => answer(200, body))
     const { payload, rows } = site({ provider })
@@ -565,6 +582,25 @@ describe('carrier reply and setup validation', () => {
     await expect(retry).rejects.not.toThrow(body.id)
     await expect(retry).rejects.not.toThrow(body.tracking_code)
     expect(sent).toHaveLength(1)
+  })
+
+  it.each([
+    ['HTTPS URLs', { label_url: 'https://x.example/label' }, { public_url: 'https://x.example/track' }, 'https://x.example/label', 'https://x.example/track'],
+    ['no tracker URL', { label_url: 'https://x.example/label' }, {}, 'https://x.example/label', undefined],
+    ['null URLs', { label_url: null }, { public_url: null }, undefined, undefined],
+  ])('stores a bought label with %s', async (_name, postage_label, tracker, labelUrl, trackerUrl) => {
+    const { provider } = recording(() => answer(200, { id: aQuote.shipmentId, tracking_code: 'TRACKING_123', postage_label, tracker }))
+    const { payload, rows } = site({ provider })
+    const label = await buy(payload, aQuote)
+    expect(label).toMatchObject({ labelUrl, trackerUrl, carrier: rate.carrier, rateCents: 435 })
+    expect(rows[0]).toMatchObject({ status: 'bought', label })
+  })
+
+  it('buys a label with no carrier in the selected rate', async () => {
+    const { provider } = recording(() => answer(200, {
+      id: aQuote.shipmentId, tracking_code: 'TRACKING_123', selected_rate: { rate: '0', service: rate.service },
+    }))
+    await expect(provider.buy(aQuote)).resolves.toMatchObject({ carrier: undefined, rateCents: 0 })
   })
 
   it('treats a carrier using a plugin code as an ordinary refusal and frees the quote', async () => {
@@ -611,8 +647,13 @@ describe('carrier reply and setup validation', () => {
     ['unknown tracker status', {}, { status: 'unsupported' }],
     ['numeric tracker carrier', {}, { carrier: 123 }],
     ['object tracker public_url', {}, { public_url: {} }],
-    ['null tracker carrier', {}, { carrier: null }],
-    ['null tracker public_url', {}, { public_url: null }],
+    ['empty tracking_code', {}, { tracking_code: '' }],
+    ['tracking_code with spaces', {}, { tracking_code: '9400 abc' }],
+    ['tracking_code with unsupported characters', {}, { tracking_code: '9400.abc' }],
+    ['tracking_code over 80 characters', {}, { tracking_code: 'A'.repeat(81) }],
+    ['tracker public_url with JavaScript scheme', {}, { public_url: 'javascript:alert(1)' }],
+    ['tracker public_url with HTTP scheme', {}, { public_url: 'http://x.example/a' }],
+    ['malformed tracker public_url', {}, { public_url: '/track' }],
     ['out-of-range numeric created_at', { created_at: 1e20 }, {}],
   ])('ignores a signed webhook with %s', async (_name, bodyFields, resultFields) => {
     const fake = fakeCarrier()
@@ -637,6 +678,24 @@ describe('carrier reply and setup validation', () => {
     const raw = JSON.stringify(body)
     expect(await post(payload, raw, { 'x-hmac-signature': fake.sign(raw) })).toEqual([200, { result: 'handled' }])
     expect(handled).toEqual([expect.objectContaining({ carrier: null, publicUrl: null })])
+  })
+
+  it.each([
+    ['null carrier', null, 'https://x.example/track'],
+    ['null public URL', 'USPS', null],
+    ['both optional fields null', null, null],
+  ])('dispatches a signed tracker with %s', async (_name, carrier, publicUrl) => {
+    const fake = fakeCarrier()
+    const handled: unknown[] = []
+    const { payload } = site({ provider: fake.provider, handlers: [
+      { owner: 'orders', onTracker: async ({ event }) => (handled.push(event), 'handled') },
+    ] })
+    const body = JSON.parse(trackerAt(ago(0)))
+    const tracking = 'a-_' + '1'.repeat(77)
+    Object.assign(body.result, { carrier, public_url: publicUrl, tracking_code: tracking })
+    const raw = JSON.stringify(body)
+    expect(await post(payload, raw, { 'x-hmac-signature': fake.sign(raw) })).toEqual([200, { result: 'handled' }])
+    expect(handled).toEqual([expect.objectContaining({ carrier, publicUrl, tracking: tracking.toUpperCase() })])
   })
 
   it('passes a valid numeric webhook timestamp to handlers as an ISO string', async () => {

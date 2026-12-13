@@ -7,6 +7,9 @@
 - Covered missing and invalid refund statuses, valid refund statuses, signed webhooks with wrong field types, normalization of valid numeric timestamps, and startup rejection of non-function `beforeExternalCall` values.
 - Added `keeps the quote locked after a 200 buy reply with an invalid %s`, `omits out-of-bounds carrier code %j from HTTP errors`, `preserves EasyPost code %s in HTTP errors`, `prefixes lowercase reserved carrier code %s`, and `dispatches a signed tracker with both optional fields omitted`. Extended `ignores a signed webhook with %s` for an unknown tracker status and invalid optional fields, and `refuses an invalid shipment id at quote time (%j)` to check that the error carries no shipment ID.
 
+- Extended `keeps the quote locked after a 200 buy reply with an invalid %s` to cover label fields and rates. Added `stores a bought label with %s` and `buys a label with no carrier in the selected rate`.
+- Extended `ignores a signed webhook with %s` to cover tracking code shape and invalid HTTPS URLs. Moved the null carrier and null public URL cases to `dispatches a signed tracker with %s`, which also covers both fields null.
+
 ## 2026-12-12: periodic audit (14 days)
 
 - Promises: The README and design record promise US street, PO Box and General Delivery addresses, plain problem codes, address keys, USPS limits, and both label addresses from site records. They promise carrier quotes, buys, returns, refunds, verification, parcel rules, tracking links and notices. The site supplies credentials and approves each outside call. Live calls without approval and calls without a key fail closed. The plugin keeps personal details and credentials out of errors and logs. It exposes a signed root webhook with replay limits and retry behavior. The site supplies the handlers and sends the notices. The fake carrier is only under `/testing`.
