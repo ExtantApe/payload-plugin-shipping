@@ -1,5 +1,6 @@
 import type { CollectionConfig, Config, Endpoint, Payload, PayloadRequest, Plugin } from 'payload'
 
+import { errorKind } from './error-details.js'
 import type { Resolved, ShippingHandler, ShippingOptions } from './types.js'
 
 const DAY = 86_400_000
@@ -81,7 +82,7 @@ const webhook = (path: string): Endpoint => ({
       }
       return json({ result: 'unknown' })
     } catch (error) {
-      req.payload.logger.error({ err: { name: (error as Error)?.name }, msg: 'shipping: a webhook handler failed; the carrier will retry' })
+      req.payload.logger.error({ err: { name: errorKind(error) }, msg: 'shipping: a webhook handler failed; the carrier will retry' })
       return json({ error: 'Handler failed' }, 500)
     }
   },

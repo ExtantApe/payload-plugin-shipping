@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
 import type { LabelAddress } from './address.js'
+import { safeCode } from './error-details.js'
 import type { CarrierProvider, Label, Mode, Parcel, Quote, Rate, RefundEvent, RefundStatus, TrackerEvent, TrackerStatus, Verification } from './types.js'
 
 const API = 'https://api.easypost.com/v2'
@@ -49,39 +50,48 @@ export function pickRate(rates: Rate[], carrier: 'any' | 'USPS'): Rate | null {
 export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string | null; fetchImpl?: typeof fetch; timeoutMs?: number }): CarrierProvider {
   const key = opts.apiKey ?? null
   const mode = modeOf(key)
-  /** `purchase` marks the one call that spends money: it carries the quote's key, and an unclear answer is unknown. */
-  const call = async <T>(method: 'GET' | 'POST', path: string, body: unknown, purchase?: { shipmentId: string; key: string }): Promise<T> => {
+  /** Buys and refunds can change postage. A buy also carries the quote's key. */
+  const call = async <T>(method: 'GET' | 'POST', path: string, body: unknown, write?: { shipmentId: string; key?: string }): Promise<T> => {
     if (!key) throw new CarrierError(0, 'NO_KEY', 'EasyPost isn’t set up here.')
-    const buying = Boolean(purchase)
-    const unknown = (why: string) => maybeBought(why, purchase!.shipmentId)
+    const unknown = (why: string, write: { shipmentId: string; key?: string }) => write.key
+      ? maybeBought(why, write.shipmentId)
+      : new CarrierError(0, 'MAYBE_REFUNDED', `EasyPost’s answer was unclear (${why}). Check the shipment’s refund status with the carrier before retrying.`, write.shipmentId)
     let res: Response
     try {
       res = await (opts.fetchImpl ?? fetch)(`${API}${path}`, {
         signal: AbortSignal.timeout(opts.timeoutMs ?? CALL_TIMEOUT_MS),
         method,
+        redirect: 'manual',
         // EasyPost's documentation (read 2026-11-26) doesn't describe an Idempotency-Key header, so nothing here relies
         // on it being honored: the plugin's own purchase record is what keeps a quote to one purchase.
-        headers: { Authorization: `Basic ${Buffer.from(`${key}:`).toString('base64')}`, 'Content-Type': 'application/json', ...(purchase ? { 'Idempotency-Key': purchase.key } : {}) },
+        headers: { Authorization: `Basic ${Buffer.from(`${key}:`).toString('base64')}`, 'Content-Type': 'application/json', ...(write?.key ? { 'Idempotency-Key': write.key } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
     } catch (error) {
       const name = (error as Error)?.name
       // A purchase whose request may have left this machine may still have gone through: say so, never "nothing was bought".
-      if (buying) throw unknown(name === 'TimeoutError' || name === 'AbortError' ? 'TIMEOUT' : 'NETWORK')
+      if (write) throw unknown(name === 'TimeoutError' || name === 'AbortError' ? 'TIMEOUT' : 'NETWORK', write)
       if (name !== 'TimeoutError' && name !== 'AbortError') throw new CarrierError(0, 'NETWORK', 'EasyPost couldn’t be reached. Nothing was bought; try again.')
       throw new CarrierError(0, 'TIMEOUT', 'EasyPost didn’t answer in time. Nothing was bought; try again.')
     }
-    const json = (await res.json().catch(() => null)) as ({ error?: { code?: string; message?: string } } & T) | null
-    // Only a clear 4xx is a clear refusal. A 5xx or 502 from a gateway, a 408 or 429 (the request may have been taken
-    // before the answer was cut short or throttled), or a reply that can't be read, leaves a purchase unknown.
-    if (buying && (res.status >= 500 || res.status === 408 || res.status === 429 || (res.ok && !json) || (!res.ok && res.status < 400))) throw unknown(`HTTP_${res.status}`)
-    if (!res.ok) throw new CarrierError(res.status, json?.error?.code ?? 'HTTP_ERROR', `EasyPost refused (${json?.error?.code ?? res.status}).`)
-    if (!json) throw new CarrierError(res.status, 'BAD_REPLY', 'EasyPost’s reply couldn’t be read. Nothing was bought; try again.')
+    if (res.status >= 300 && res.status < 400) {
+      if (write) throw unknown(`HTTP_${res.status}`, write)
+      throw new CarrierError(res.status, 'HTTP_ERROR', `EasyPost returned a redirect (HTTP ${res.status}).`)
+    }
+    const json = (await res.json().catch(() => null)) as ({ error?: { code?: unknown } } & T) | null
+    const readable = json !== null && typeof json === 'object' && !Array.isArray(json)
+    if (write && (!readable || res.status >= 500 || res.status === 408 || res.status === 429 || res.status < 200))
+      throw unknown(`HTTP_${res.status}`, write)
+    if (!res.ok) {
+      const code = safeCode(json?.error?.code)
+      throw new CarrierError(res.status, code, `EasyPost refused (HTTP ${res.status}, ${code}).`)
+    }
+    if (!readable) throw new CarrierError(res.status, 'BAD_REPLY', 'EasyPost’s reply couldn’t be read. Nothing was bought; try again.')
     return json
   }
   const asLabel = (b: { id?: string; tracking_code?: string; postage_label?: { label_url?: string }; tracker?: { public_url?: string }; selected_rate?: Rate }, fallback: Rate, shipmentId: string): Label => {
     // A label with no shipment id or tracking number can't be refunded or followed: treat the purchase as unknown.
-    if (!b.id || !b.tracking_code) throw maybeBought('INCOMPLETE', b.id || shipmentId)
+    if (!b.id || !b.tracking_code) throw maybeBought('INCOMPLETE', shipmentId)
     const chosen = b.selected_rate ?? fallback
     return { shipmentId: b.id, tracking: b.tracking_code, carrier: chosen.carrier, service: chosen.service, rateCents: Math.round(Number(chosen.rate) * 100), labelUrl: b.postage_label?.label_url ?? '', trackerUrl: b.tracker?.public_url ?? null, mode: mode!, ...(chosen.fake ? { fake: true } : {}) }
   }
@@ -91,7 +101,7 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
     verify: async (a): Promise<Verification> => {
       const r = await call<{ street1?: string; zip?: string; verifications?: { delivery?: { success?: boolean; errors?: { code?: string; message?: string }[] } } }>('POST', '/addresses', { address: { ...toEasyPost(a), verify: true } })
       const v = r.verifications?.delivery
-      return { ok: Boolean(v?.success), errors: (v?.errors ?? []).map((e) => e.code ?? 'UNKNOWN'), corrected: v?.success && (r.street1 !== a.street1 || r.zip !== a.zip) ? { street1: r.street1, zip: r.zip } : null }
+      return { ok: Boolean(v?.success), errors: (v?.errors ?? []).map((e) => safeCode(e.code)), corrected: v?.success && (r.street1 !== a.street1 || r.zip !== a.zip) ? { street1: r.street1, zip: r.zip } : null }
     },
     quote: async (input): Promise<Quote> => {
       if (!(input.parcel.weightOz > 0)) throw new CarrierError(0, 'NO_WEIGHT', 'The parcel needs a weight.')
@@ -101,7 +111,7 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
       return { shipmentId: shipment.id, rate, rateCents: Math.round(Number(rate.rate) * 100), mode: mode!, ...(rate.fake ? { fake: true } : {}) }
     },
     buy: async (quote) => asLabel(await call('POST', `/shipments/${encodeURIComponent(quote.shipmentId)}/buy`, { rate: { id: quote.rate.id } }, { shipmentId: quote.shipmentId, key: idempotencyKey(quote) }), quote.rate, quote.shipmentId),
-    refund: async (shipmentId): Promise<RefundStatus> => (await call<{ refund_status?: RefundStatus }>('POST', `/shipments/${encodeURIComponent(shipmentId)}/refund`, {})).refund_status ?? 'submitted',
+    refund: async (shipmentId): Promise<RefundStatus> => (await call<{ refund_status?: RefundStatus }>('POST', `/shipments/${encodeURIComponent(shipmentId)}/refund`, {}, { shipmentId })).refund_status ?? 'submitted',
     webhook: {
       configured: Boolean(opts.webhookSecret),
       // EasyPost signs the raw body: `X-Hmac-Signature: hmac-sha256-hex=<HMAC>`, the secret NFKD-normalized.
@@ -115,12 +125,13 @@ export function easyPost(opts: { apiKey?: string | null; webhookSecret?: string 
         return a.length === b.length && timingSafeEqual(a, b)
       },
       parse: (raw) => {
-        let body: { id?: string; created_at?: string; description?: string; result?: { object?: string; tracking_code?: string; status?: string; carrier?: string; public_url?: string } }
+        let body: { id?: string; created_at?: string; description?: string; result?: { object?: string; tracking_code?: string; status?: string; carrier?: string; public_url?: string } } | null
         try {
           body = JSON.parse(raw)
         } catch {
           return null
         }
+        if (!body) return null
         const r = body.result
         if (body.id && body.created_at && /^refund\./.test(body.description ?? '') && r?.object === 'Refund' && r.tracking_code && ['submitted', 'refunded', 'rejected', 'not_applicable'].includes(r.status ?? ''))
           return { refund: { id: body.id, createdAt: body.created_at, tracking: r.tracking_code.toUpperCase(), status: r.status as RefundStatus } satisfies RefundEvent }

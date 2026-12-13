@@ -147,7 +147,7 @@ describe('buying postage', () => {
     const { p: p2 } = await site('refused', { fake: { fail: (path) => (path === '/shipments' ? { status: 422, code: 'ADDRESS.VERIFY.FAILURE' } : null) } })
     const err = await quote(p2, { from: shop, to: customer, parcel, reference: 'r' }).catch((e) => e)
     expect(String(err.message)).not.toMatch(/Example St|Made-Up Person|Portland/)
-    expect(err.code).toBe('ADDRESS.VERIFY.FAILURE')
+    expect(err.code).toBe('unknown')
   })
 })
 
@@ -266,13 +266,13 @@ describe('what the security read found', () => {
       expect(err.message).not.toMatch(/Nothing was bought/)
     }
     // A clear refusal is still a refusal, and a quote that can't connect bought nothing.
-    expect(await answering(reply(422, { error: { code: 'SHIPMENT.RATE.INVALID' } })).buy(q).catch((e) => e.code)).toBe('SHIPMENT.RATE.INVALID')
+    expect(await answering(reply(422, { error: { code: 'SHIPMENT.RATE.INVALID' } })).buy(q).catch((e) => e.code)).toBe('unknown')
     expect(await answering(async () => { throw new TypeError('fetch failed') }).quote({ from: shop, to: customer, parcel, reference: 'r' }).catch((e) => e.message)).toMatch(/Nothing was bought/)
   })
 
   it('returns address problems as codes only, never the carrier’s text', async () => {
     const v = await answering(reply(200, { verifications: { delivery: { success: false, errors: [{ code: 'E.ADDRESS.NOT_FOUND', message: 'Address not found: 1 Example St' }] } } })).verify(customer)
-    expect(v.errors).toEqual(['E.ADDRESS.NOT_FOUND'])
+    expect(v.errors).toEqual(['unknown'])
   })
 
   it('buys only USPS for a PO Box or General Delivery, whatever the caller asked', async () => {
@@ -407,7 +407,7 @@ describe('buying each quote once', () => {
     let failure: { status: number; code: string } | null = { status: 422, code: 'SHIPMENT.POSTAGE.FAILURE' }
     const { p, fake } = await site('once-refused', { fake: { fail: (path) => (path.endsWith('/buy') ? failure : null) } })
     const q = await quote(p, { from: shop, to: customer, parcel, reference: 'order-1' })
-    await expect(buy(p, q)).rejects.toMatchObject({ code: 'SHIPMENT.POSTAGE.FAILURE' })
+    await expect(buy(p, q)).rejects.toMatchObject({ code: 'unknown' })
     failure = null
     expect((await buy(p, q)).shipmentId).toBe(q.shipmentId)
     expect(buys(fake)).toHaveLength(2)

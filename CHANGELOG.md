@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed error handling problems found in a test audit.
+
 ## 0.2.0 (2026-11-29)
 
 **This is a security release. If you use `beforeExternalCall`, make it return `true` (or a promise of `true`) for every call you allow, before you upgrade. If your site uses migrations or seed data, add the new `shipping-purchases` collection.**
