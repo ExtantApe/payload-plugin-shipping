@@ -138,6 +138,33 @@ describe('money', () => {
     expect([label.service, label.rateCents]).toEqual(['Priority', 610])
   })
 
+  it('quotes only rates whose price passes the same check as the buy reply', async () => {
+    const quote = (rates: { id: string; rate: string | number }[]) =>
+      recording(() => answer(201, {
+        id: 'shp_1',
+        rates: rates.map((rate) => ({ ...rate, carrier: 'UPS', service: 'Ground' })),
+      })).provider.quote({ from: shop, to: customer, parcel, reference: 'r' })
+
+    await expect(quote([
+      { id: 'rate_neg', rate: '-5' },
+      { id: 'rate_nan', rate: 'abc' },
+      { id: 'rate_hex', rate: '0x10' },
+      { id: 'rate_exp', rate: '1e1' },
+      { id: 'rate_ok', rate: '7.25' },
+    ])).resolves.toMatchObject({ rate: { id: 'rate_ok' }, rateCents: 725 })
+
+    await expect(quote([
+      { id: 'rate_neg', rate: '-5' },
+      { id: 'rate_precision', rate: '4.355' },
+      { id: 'rate_limit', rate: '1000000.00' },
+    ])).rejects.toMatchObject({ code: 'NO_RATE' })
+
+    await expect(quote([
+      { id: 'rate_numeric', rate: 3.1 },
+      { id: 'rate_string', rate: '9.00' },
+    ])).resolves.toMatchObject({ rate: { id: 'rate_numeric' }, rateCents: 310 })
+  })
+
   it('says so when the carrier rejects a refund', async () => {
     const fake = fakeCarrier({ refund: 'rejected' })
     expect(await refund(site({ provider: fake.provider }).payload, 'shp_1')).toBe('rejected')

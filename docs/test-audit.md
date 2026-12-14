@@ -1,5 +1,12 @@
 # Test audit
 
+## 2026-12-13: the quote's rate check (0.2.1)
+
+- Promises: since 0.2.1, a quote only considers carrier rates whose price passes the same check as the buy reply (a plain decimal with at most two places, under 1,000,000.00), so a negative, malformed or out-of-range price can never be picked as the cheapest.
+- Covered already: the buy reply's price check, by `test/safety.test.ts` (the table of bad `selected_rate` prices).
+- Gaps added: the quote side, now covered by `test/safety.test.ts`, "quotes only rates whose price passes the same check as the buy reply": bad prices beside a good one, every price bad (`NO_RATE`), and a numeric price. It fails when the filter is taken out. 154 tests pass and the typecheck is clean. The test was drafted by Codex, and a session read the diff.
+- Gaps skipped: none.
+
 ## 2026-12-12: second round of carrier reply checks
 
 - 2026-12-12 — Added offline coverage for decimal buy rates and their bounds, HTTPS URL credentials and ports, carrier and service fields, malformed refund tracking codes, and invalid quote rate carriers and IDs.
